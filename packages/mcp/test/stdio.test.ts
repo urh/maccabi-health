@@ -27,7 +27,7 @@ describe("official SDK stdio integration", () => {
     try {
       // Counts the built dist/, so it fails until a rebuild picks up new tools. Guards against
       // accidentally dropping tools from the stdio surface, which registers the login pair too.
-      expect((await h.client.listTools()).tools.length).toBe(38);
+      expect((await h.client.listTools()).tools.length).toBe(41);
       expect(JSON.stringify(await h.client.readResource({ uri: COVERAGE_URI }))).toContain("complete historical");
       expect(h.stderr()).toBe("");
     } finally { await h.client.close(); }

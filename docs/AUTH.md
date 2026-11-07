@@ -87,6 +87,8 @@ maccabi-health logout --all                    also deletes oauth.json and every
 
 `MACCABI_ID` and `MACCABI_OTP` are read only when the matching flag is absent; flags win. Passing `--id` and `--code` together is a usage error: they are two separate commands by design, because the SMS has to arrive in between.
 
+`maccabi-health login --password` is a separate attempt. It reads `MACCABI_ID` and `MACCABI_PASSWORD` from the environment and posts `{ type: "password" }`. It takes no password argument. Maccabi stopped using a personal password in February 2025 for members who can receive an SMS, so this completes only when the account still accepts that password, and then no SMS is sent. One attempt. A refusal does not start an SMS. Do not combine it with `--id`, `--code`, `--phone`, `--http` or `--status`.
+
 When the account has more than one SMS-capable number and `--phone` was not given, `--id` prints the options and exits 3 **without sending anything**. Choosing on the member's behalf would send the code to a phone they may not be holding. This is the only exit-3 path that writes to stdout.
 
 Both `--id` and `--code` land in argv. Other users on the machine can see them in `ps`, and the shell records them in history. The interactive prompts do not have this problem. That is the tradeoff for headless login; pick the interactive path when a terminal is available.
@@ -99,10 +101,11 @@ Which sign-in tools exist depends on the transport, because the two transports g
 |---|---|---|---|
 | `maccabi_login_start` | `{ id, phone? }` | yes | no |
 | `maccabi_login_verify` | `{ code }` | yes | no |
+| `maccabi_login_password` | `{}` | yes | no |
 | `maccabi_login_status` | `{}` | yes | yes |
 | `maccabi_logout` | `{}` | yes | yes |
 
-All are `.strict()`. `maccabi_login_status` is `readOnlyHint: true`; the other three mutate local state and are not. `maccabi_logout` is the one `destructiveHint: true` tool on this server, because replacing what it deletes costs the member another SMS. They do not go through `withOwner`, the wrapper every read tool uses, because that wrapper requires an existing session, which is exactly what is missing. They do share the same `exclusive()` serializer, so a login cannot interleave with a read.
+All are `.strict()`. `maccabi_login_status` is `readOnlyHint: true`; the others mutate local state and are not. `maccabi_logout` is the one `destructiveHint: true` tool on this server, because replacing what it deletes costs the member another SMS. They do not go through `withOwner`, the wrapper every read tool uses, because that wrapper requires an existing session, which is exactly what is missing. They do share the same `exclusive()` serializer, so a login cannot interleave with a read.
 
 Over stdio, `maccabi_login_start` and `maccabi_login_verify` put the ID number and the SMS code into the model's context, and into whatever the client persists or sends upstream. The server's `instructions` string says so, and says to prefer `maccabi-health login` in the member's own terminal when that is possible. When a read fails with `REAUTHENTICATION_REQUIRED`, the guidance names both options and states that cost.
 

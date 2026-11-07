@@ -7,7 +7,9 @@
 
 Read your records from Maccabi Healthcare Services, the Israeli health fund, through a CLI or an AI assistant: laboratory history, doctor correspondence, visits, prescriptions, referrals, and supported original PDFs.
 
-Unofficial and unaffiliated with Maccabi. You need your ID number (תעודת זהות) and access to the phone that receives the login code via SMS. This private copy also books a clinic slot and submits a prescription-renewal request, and only when `confirm` is true. Login is still the SMS, then the saved session. There is no password login.
+Unofficial and unaffiliated with Maccabi. This is a private fork of [orenyomtov/maccabi-health](https://github.com/orenyomtov/maccabi-health). It reads the signed-in member's own records, and it can book one clinic slot or ask to renew prescriptions that are already renewable. Both writes run only when `confirm` is true, after the member asked for that exact action. Cancellation and payment stay out.
+
+The usual sign-in is the ID number plus one SMS code, then a saved session that ends about an hour later. Maccabi stopped using a personal password in February 2025 for members who can receive a text. `maccabi-health login --password` still tries ID plus password once, from `MACCABI_ID` and `MACCABI_PASSWORD` in the environment, and sends no SMS. It finishes only when Maccabi accepts that password. A refusal does not fall through into an SMS. The password is never a tool argument and never pasted into the chat.
 
 ## Getting started
 
@@ -25,11 +27,16 @@ Another option to get started is to run `npx skills add orenyomtov/maccabi-healt
 
 ## Install and sign in
 
+This fork is installed from the checkout, not from the public npm package:
+
 ```sh
-npm install -g maccabi-health
-maccabi-health login
-maccabi-health labs --limit 10
+npm install
+npm run build
+node dist/cli.js login
+node dist/cli.js labs --limit 10
 ```
+
+The public package is the upstream read-only client. It does not have the clinic booking, the prescription renewal, or the password attempt.
 
 Or, without a global install:
 

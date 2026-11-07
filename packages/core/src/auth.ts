@@ -71,18 +71,36 @@ export class MaccabiAuth {
     this.#challengeTtlMs = options.challengeTtlMs ?? 10 * 60_000;
   }
 
+  /**
+   * ID plus the account password, with no SMS. Maccabi's own notice (10 Feb 2025) says a personal
+   * password is no longer the login for members who can receive a code. The app still posts
+   * `{ id, password, type: "password" }` for the leftover case (a password issued when SMS is
+   * unavailable). If that post is accepted, the same SAML handoff runs and no code is sent.
+   * One attempt. A rejection does not fall through into an SMS.
+   */
+  async loginWithPassword(idNumber: string, password: string): Promise<MaccabiSession> {
+    if (!/^\d{1,9}$/.test(idNumber)) throw new AuthenticationError("INVALID_ID_FORMAT");
+    if (!password || password.length > 200) throw new AuthenticationError("INVALID_PASSWORD");
+    if (this.#starting || this.#challenge) throw new AuthenticationError("LOGIN_ALREADY_STARTED");
+    this.#starting = true;
+    try {
+      const originJwt = await this.#openLoginPage();
+      const auth = await this.#api("/auth", originJwt, {
+        method: "POST",
+        body: JSON.stringify({ id: `0-${Number.parseInt(idNumber, 10)}`, password, type: "password" }),
+      });
+      return await this.#finishPortal(jwt(auth));
+    } finally {
+      this.#starting = false;
+    }
+  }
+
   async beginLogin(idNumber: string): Promise<LoginChallenge> {
     if (!/^\d{1,9}$/.test(idNumber)) throw new AuthenticationError("INVALID_ID_FORMAT");
     if (this.#starting || this.#challenge) throw new AuthenticationError("LOGIN_ALREADY_STARTED");
     this.#starting = true;
     try {
-      await this.transport.clearSession();
-      const login = await this.transport.request(PORTAL_ORIGIN + "/");
-      if (!login.ok) throw new AuthenticationError("LOGIN_PAGE_UNAVAILABLE", login.status);
-      const html = await readResponseBody(() => login.text(), new AuthenticationError("AUTH_RESPONSE_CHANGED", login.status));
-      // Observed login HTML assignment; never evaluate upstream JavaScript.
-      const originJwt = /(?:window\.)?originJWT\s*=\s*["']([A-Za-z0-9_.-]+)["']/.exec(html)?.[1];
-      if (!originJwt) throw new AuthenticationError("LOGIN_PAGE_CHANGED");
+      const originJwt = await this.#openLoginPage();
       const auth = await this.#api("/auth", originJwt, {
         method: "POST",
         body: JSON.stringify({ id: `0-${Number.parseInt(idNumber, 10)}`, password: "", type: "none" }),
@@ -153,26 +171,9 @@ export class MaccabiAuth {
     try {
       const verified = await this.#api(`/otp/validate?otp=${encodeURIComponent(otp)}`, challenge.validatorJwt);
       if (verified.status !== "ok") throw new AuthenticationError("OTP_REJECTED");
-      const handoff = await this.#api("/response", jwt(verified), { headers: { relay: "home" } });
-      if (handoff.status !== "ok" || handoff.method !== "post" || handoff.destination !== PORTAL_ORIGIN + "/saml/sp/profile/post/acs" || !object(handoff.payload)) {
-        throw new AuthenticationError("SAML_RESPONSE_CHANGED");
-      }
-      const { SAMLResponse, RelayState } = handoff.payload;
-      if (typeof SAMLResponse !== "string" || typeof RelayState !== "string") throw new AuthenticationError("SAML_RESPONSE_CHANGED");
-      const response = await this.transport.request(handoff.destination, {
-        method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded", origin: LOGIN_ORIGIN },
-        body: new URLSearchParams({ RelayState, SAMLResponse }),
-      });
-      const html = await readResponseBody(() => response.text(), new AuthenticationError("AUTH_RESPONSE_CHANGED", response.status));
-      if (!response.ok || response.url !== PORTAL_ORIGIN + "/sonline/homepage/NotificationAndUpdates/" ||
-        !response.headers.get("content-type")?.includes("text/html") ||
-        /(?:window\.)?originJWT\s*=/.test(html) || !await this.transport.hasPortalSession()) {
-        throw new AuthenticationError("PORTAL_SESSION_UNCONFIRMED");
-      }
-      this.transport.markAuthenticated();
+      const session = await this.#finishPortal(jwt(verified));
       this.#challenge = undefined;
-      return await this.transport.exportSession();
+      return session;
     } catch (error) {
       if (error instanceof AuthenticationError) this.#challenge = undefined;
       throw error;
@@ -220,6 +221,40 @@ export class MaccabiAuth {
     }
     if (challenge.busy) throw new AuthenticationError("LOGIN_STEP_IN_PROGRESS");
     return challenge;
+  }
+
+  async #openLoginPage(): Promise<string> {
+    await this.transport.clearSession();
+    const login = await this.transport.request(PORTAL_ORIGIN + "/");
+    if (!login.ok) throw new AuthenticationError("LOGIN_PAGE_UNAVAILABLE", login.status);
+    const html = await readResponseBody(() => login.text(), new AuthenticationError("AUTH_RESPONSE_CHANGED", login.status));
+    // Observed login HTML assignment; never evaluate upstream JavaScript.
+    const originJwt = /(?:window\.)?originJWT\s*=\s*["']([A-Za-z0-9_.-]+)["']/.exec(html)?.[1];
+    if (!originJwt) throw new AuthenticationError("LOGIN_PAGE_CHANGED");
+    return originJwt;
+  }
+
+  /** Shared end of both the SMS login and a password login that Maccabi accepted. */
+  async #finishPortal(verifiedJwt: string): Promise<MaccabiSession> {
+    const handoff = await this.#api("/response", verifiedJwt, { headers: { relay: "home" } });
+    if (handoff.status !== "ok" || handoff.method !== "post" || handoff.destination !== PORTAL_ORIGIN + "/saml/sp/profile/post/acs" || !object(handoff.payload)) {
+      throw new AuthenticationError("SAML_RESPONSE_CHANGED");
+    }
+    const { SAMLResponse, RelayState } = handoff.payload;
+    if (typeof SAMLResponse !== "string" || typeof RelayState !== "string") throw new AuthenticationError("SAML_RESPONSE_CHANGED");
+    const response = await this.transport.request(handoff.destination, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: LOGIN_ORIGIN },
+      body: new URLSearchParams({ RelayState, SAMLResponse }),
+    });
+    const html = await readResponseBody(() => response.text(), new AuthenticationError("AUTH_RESPONSE_CHANGED", response.status));
+    if (!response.ok || response.url !== PORTAL_ORIGIN + "/sonline/homepage/NotificationAndUpdates/" ||
+      !response.headers.get("content-type")?.includes("text/html") ||
+      /(?:window\.)?originJWT\s*=/.test(html) || !await this.transport.hasPortalSession()) {
+      throw new AuthenticationError("PORTAL_SESSION_UNCONFIRMED");
+    }
+    this.transport.markAuthenticated();
+    return await this.transport.exportSession();
   }
 
   async #api(path: string, token: string, init: RequestInit = {}): Promise<JsonObject> {

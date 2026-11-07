@@ -44,7 +44,7 @@ Twelve keep-alive ticks fired 240 seconds apart and all succeeded, spanning roug
 2. **The 3600-second cap is exact on the API path.** Twelve successful renewals did not move it by a second. `expiresAt`, decoded locally with no request made, predicted the death an hour in advance.
 3. **`keep-alive` handles expiry correctly.** It exited on its first tick after the session died, printing `AUTH_REQUIRED` along with the recovery commands. It stops rather than spinning against a dead session, and it does not send an SMS on its own.
 
-Keep-alive converts "the session dies whenever you stop using it" into "the session dies once an hour, on schedule". That is the whole of the improvement available. The hourly re-login cannot be avoided: every login needs an SMS code, there is no password and no refresh token.
+Keep-alive converts "the session dies whenever you stop using it" into "the session dies once an hour, on schedule". That is the whole of the improvement available. The hourly re-login cannot be avoided: there is no refresh token. The usual login is an SMS code. A password POST exists for accounts that still accept `type: "password"`; it does not extend the hour, and members who can receive an SMS are not on that path.
 
 ## What an expiry looks like on the wire
 
@@ -58,7 +58,7 @@ Cookie absorption on every redirect hop runs before the redirect trigger check, 
 
 ## Auto-reconnect is impossible
 
-Every working login observed maps 1:1 onto a full `infosec/auth → otp/detailsV2 → otp/generateV2 → otp/validate → infosec/response → ACS` chain. There is no password on the client side and no refresh token to replay (`MaccabiAuth` posts `{ id, password: "", type: "none" }`). There is nothing to silently re-authenticate with.
+The SMS login maps onto `infosec/auth` (`type: "none"`) then `otp/detailsV2`, `otp/generateV2`, `otp/validate`, `infosec/response`, ACS. `loginWithPassword` posts `type: "password"` and, only if that is accepted, the same `infosec/response` and ACS, with no OTP call. There is no refresh token to replay. There is nothing to silently re-authenticate with.
 
 An automatic reconnect would mean an automatic SMS to the member's phone, one code-entry attempt made without them watching, and — on a wrong code — a locked Maccabi account. The current behavior ("No automatic SMS retry was made.") has to stay.
 

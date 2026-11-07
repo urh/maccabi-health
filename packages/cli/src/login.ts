@@ -5,6 +5,8 @@ export interface LoginAuthDriver {
   beginLogin(id: string): Promise<LoginChallenge>;
   requestOtp(id: string, phoneIndex?: number): Promise<void>;
   completeLogin(id: string, otp: string): Promise<MaccabiSession>;
+  /** Present when this driver can post type=password. Absent on test doubles that only do SMS. */
+  loginWithPassword?(id: string, password: string): Promise<MaccabiSession>;
   exportPending(): Promise<PendingLogin>;
   restorePending(pending: PendingLogin): void;
   cancelLogin(): Promise<void>;
@@ -83,6 +85,36 @@ export async function verifyLogin(deps: LoginDependencies, code: string): Promis
   }
 }
 
+/**
+ * One ID-and-password attempt. The password is never written to a pending file and never logged.
+ * A rejection does not start an SMS.
+ */
+export async function passwordLogin(deps: LoginDependencies, id: string, password: string): Promise<LoginVerified> {
+  if (!/^\d{1,9}$/.test(id)) throw new LoginError("INVALID_ID_FORMAT", "The ID number must be digits only, at most nine of them. Nothing was sent.");
+  if (!password) throw new LoginError("PASSWORD_MISSING", "Set MACCABI_ID and MACCABI_PASSWORD in the environment. Do not pass them as arguments and do not paste them into chat. Nothing was sent.");
+  await deps.store.load();
+  const auth = deps.createAuth();
+  if (!auth.loginWithPassword) throw new LoginError("PASSWORD_LOGIN_UNAVAILABLE", "This sign-in driver has no password login. Nothing was sent.");
+  try {
+    const session = await auth.loginWithPassword(id, password);
+    const connected = await deps.connect(session, { memberId: Number.parseInt(id, 10), memberIdCode: "0" });
+    await deps.store.save({ session: await connected.exportSession(), owner: connected.readers.currentOwner });
+    await deps.pending.delete().catch(() => {});
+    return { status: "signed-in", persistence: "session-file" };
+  } catch (error) {
+    await auth.cancelLogin().catch(() => {});
+    if (error instanceof MaccabiError) {
+      if (error.code === "AUTHENTICATION_FAILED" || error.code === "INVALID_PASSWORD" || error.code === "LOGIN_BLOCKED" || error.code === "OTP_REJECTED") {
+        throw new LoginError("PASSWORD_REJECTED", "Maccabi rejected the ID and password. No SMS was sent and nothing was retried.");
+      }
+      if (error.code === "SAML_RESPONSE_CHANGED" || error.code === "PORTAL_SESSION_UNCONFIRMED" || error.code === "LOGIN_NOT_AVAILABLE") {
+        throw new LoginError("PASSWORD_NOT_ACCEPTED", "Maccabi did not finish sign-in from the ID and password. Members who can receive an SMS use the code instead. No SMS was sent and nothing was retried.");
+      }
+    }
+    throw error;
+  }
+}
+
 export async function loginStatus(deps: LoginDependencies): Promise<LoginStatus> {
   if (await deps.store.load()) return { status: "signed-in" };
   const pending = await deps.pending.load();
@@ -99,6 +131,8 @@ export async function logoutLocal(deps: LoginDependencies): Promise<LoggedOut> {
 export interface LoginHandle {
   start(id: string, phoneOption?: number): Promise<LoginStart>;
   verify(code: string): Promise<LoginVerified>;
+  /** Reads MACCABI_ID and MACCABI_PASSWORD from the process environment. No arguments, so a chat never carries the password. */
+  password?(): Promise<LoginVerified>;
   status(): Promise<LoginStatus>;
   logout(): Promise<LoggedOut>;
 }
@@ -116,6 +150,14 @@ export function login(deps: LoginDependencies = fileLoginDependencies()): LoginH
   return {
     start: (id, phoneOption) => startLogin(deps, id, phoneOption),
     verify: code => verifyLogin(deps, code),
+    password: () => {
+      const id = process.env.MACCABI_ID ?? "";
+      const password = process.env.MACCABI_PASSWORD ?? "";
+      if (!/^\d{1,9}$/.test(id) || !password) {
+        throw new LoginError("PASSWORD_MISSING", "Set MACCABI_ID and MACCABI_PASSWORD in the server environment. Do not paste them into the chat. Nothing was sent.");
+      }
+      return passwordLogin(deps, id, password);
+    },
     status: () => loginStatus(deps),
     logout: () => logoutLocal(deps),
   };

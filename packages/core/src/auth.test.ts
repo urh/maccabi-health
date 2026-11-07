@@ -11,7 +11,7 @@ function response(url: string, body: string | null, status = 200, headers: Heade
 }
 
 /** All credentials, phone numbers, tokens and response bodies here are synthetic. */
-function fixture(options: { otpCode?: number; failAcs?: boolean; unrelatedHome?: boolean; now?: () => number; phones?: unknown[] | null; smsIndex?: number } = {}) {
+function fixture(options: { otpCode?: number; failAcs?: boolean; unrelatedHome?: boolean; now?: () => number; phones?: unknown[] | null; smsIndex?: number; password?: string; passwordRejected?: boolean; samlRejected?: boolean } = {}) {
   const calls: { url: URL; init: RequestInit; headers: Headers }[] = [];
   const fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input));
@@ -34,7 +34,10 @@ function fixture(options: { otpCode?: number; failAcs?: boolean; unrelatedHome?:
       case LOGIN_ORIGIN + "/infosec/auth":
         expect(headers.get("authorization")).toBe("Bearer synthetic.origin.jwt");
         expect(headers.get("origin")).toBe(LOGIN_ORIGIN);
-        expect(JSON.parse(String(init.body))).toEqual({ id: "0-12345678", password: "", type: "none" });
+        expect(JSON.parse(String(init.body))).toEqual(options.password
+          ? { id: "0-12345678", password: options.password, type: "password" }
+          : { id: "0-12345678", password: "", type: "none" });
+        if (options.passwordRejected) return json({ code: 1 }, 400);
         return json({ status: "ok", jwt: "synthetic.auth.jwt", message: "" });
       case LOGIN_ORIGIN + "/infosec/otp/detailsV2":
         expect(headers.get("authorization")).toBe("Bearer synthetic.auth.jwt");
@@ -52,8 +55,9 @@ function fixture(options: { otpCode?: number; failAcs?: boolean; unrelatedHome?:
         expect(url.searchParams.get("otp")).toBe("123456");
         return options.otpCode ? json({ code: options.otpCode }, 400) : json({ status: "ok", jwt: "synthetic.verified.jwt", message: "" });
       case LOGIN_ORIGIN + "/infosec/response":
-        expect(headers.get("authorization")).toBe("Bearer synthetic.verified.jwt");
+        expect(headers.get("authorization")).toBe(options.password ? "Bearer synthetic.auth.jwt" : "Bearer synthetic.verified.jwt");
         expect(headers.get("relay")).toBe("home");
+        if (options.samlRejected) return json({ status: "fail" });
         return json({ status: "ok", method: "post", destination: PORTAL_ORIGIN + "/saml/sp/profile/post/acs", payload: {
           SAMLResponse: "synthetic-saml", RelayState: "",
         } });
@@ -282,6 +286,32 @@ describe("cookie and session boundaries", () => {
     expect(await restored.hasPortalSession()).toBe(false);
     await expect(restored.exportSession()).rejects.toBeInstanceOf(ReauthenticationRequired);
     expect(count).toBe(1);
+  });
+
+  test("password login finishes the portal session and never touches an SMS route", async () => {
+    const { calls, auth } = fixture({ password: "synthetic-password" });
+    const session = await auth.loginWithPassword("012345678", "synthetic-password");
+    expect(session.cookies.cookies.some(cookie => cookie.key === "MRHSession")).toBe(true);
+    expect(calls.some(call => call.url.pathname.includes("/otp/"))).toBe(false);
+    expect(JSON.stringify(session)).not.toContain("synthetic-password");
+  });
+
+  test("a rejected password sends nothing further and does not start an SMS", async () => {
+    const { calls, auth } = fixture({ password: "synthetic-password", passwordRejected: true });
+    await expect(auth.loginWithPassword("012345678", "synthetic-password")).rejects.toMatchObject({ code: "AUTHENTICATION_FAILED" });
+    expect(calls.some(call => call.url.pathname.includes("/otp/") || call.url.pathname.endsWith("/response"))).toBe(false);
+  });
+
+  test("a password Maccabi does not turn into a portal session sends no SMS", async () => {
+    const { calls, auth } = fixture({ password: "synthetic-password", samlRejected: true });
+    await expect(auth.loginWithPassword("012345678", "synthetic-password")).rejects.toMatchObject({ code: "SAML_RESPONSE_CHANGED" });
+    expect(calls.some(call => call.url.pathname.includes("/otp/"))).toBe(false);
+  });
+
+  test("an empty password is refused before any request", async () => {
+    const { calls, auth } = fixture({ password: "synthetic-password" });
+    await expect(auth.loginWithPassword("012345678", "")).rejects.toMatchObject({ code: "INVALID_PASSWORD" });
+    expect(calls).toHaveLength(0);
   });
 
   test("network exceptions cannot leak OTP URLs into errors", async () => {

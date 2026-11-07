@@ -81,7 +81,7 @@ describe("CLI dispatch", () => {
       if (argv.includes("--json")) expect(JSON.parse(f.output()).version).toBe("0.1.0");
       if (argv.includes("labs")) expect(JSON.parse(f.output()).commands.map((c: { name: string }) => c.name)).toEqual(["labs"]);
       if (argv[0] === "help" && argv.length === 2) {
-        expect(JSON.parse(f.output()).notImplemented).toContain("booking");
+        expect(JSON.parse(f.output()).notImplemented).toContain("cancellation");
         expect(JSON.parse(f.output()).limitations.join(" ")).toContain("Clinical history retention and upstream paging are incomplete");
       }
     }
@@ -819,6 +819,46 @@ describe("CLI dispatch", () => {
     expect(f.stored()?.owner).toEqual(owner);
     expect(f.pending()).toBeNull();
     expect(f.output()).not.toContain("123456");
+  });
+
+  test("--password signs in from the environment and never sends an SMS", async () => {
+    const f = fixture(null);
+    f.deps.env = { MACCABI_ID: "012345678", MACCABI_PASSWORD: "synthetic-password" };
+    f.deps.createAuth = () => ({
+      beginLogin: async () => { throw new Error("sms"); },
+      requestOtp: async () => { throw new Error("sms"); },
+      completeLogin: async () => { throw new Error("sms"); },
+      exportPending: async () => { throw new Error("sms"); },
+      restorePending: () => { throw new Error("sms"); },
+      cancelLogin: async () => { f.calls.push("cancel"); },
+      loginWithPassword: async (id, password) => {
+        f.calls.push("password");
+        expect(id).toBe("012345678");
+        expect(password).toBe("synthetic-password");
+        return session;
+      },
+    });
+    expect(await runCli(["login", "--password", "--no-keep-alive"], f.deps)).toBe(0);
+    expect(f.calls).toContain("password");
+    expect(f.calls).not.toContain("send-sms");
+    expect(f.output()).not.toContain("synthetic-password");
+    expect(f.error()).not.toContain("synthetic-password");
+  });
+
+  test("--password without the environment sends nothing", async () => {
+    const f = fixture(null);
+    expect(await runCli(["login", "--password", "--no-input"], f.deps)).toBe(2);
+    expect(f.calls).toEqual([]);
+    expect(f.error()).toContain("MACCABI_PASSWORD");
+    expect(f.error()).toContain("Nothing was sent");
+  });
+
+  test("--password combined with --id is a usage error", async () => {
+    const f = fixture(null);
+    f.deps.env = { MACCABI_ID: "012345678", MACCABI_PASSWORD: "synthetic-password" };
+    expect(await runCli(["login", "--password", "--id", "012345678"], f.deps)).toBe(2);
+    expect(f.calls).toEqual([]);
+    expect(f.error()).not.toContain("synthetic-password");
   });
 
   test("--no-keep-alive finishes the login without starting or stopping a renewal", async () => {

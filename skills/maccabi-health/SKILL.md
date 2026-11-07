@@ -1,6 +1,6 @@
 ---
 name: maccabi-health
-description: Reads the user's own Maccabi Healthcare records (labs, visits, prescriptions, referrals, imaging, and documents). Use when the user mentions Maccabi, מכבי, maccabi4u, their Israeli health-fund records, blood tests, lab results, or asks an agent to look at those records. Asks the user for their תעודת זהות and the SMS OTP code.
+description: Reads the user's own Maccabi Healthcare records and, only after they ask, books a clinic slot or requests a prescription renewal. Use when the user mentions Maccabi, מכבי, maccabi4u, their Israeli health-fund records, blood tests, lab results, a clinic appointment, or a prescription renewal.
 license: MIT
 compatibility: Shell and internet. Use the maccabi-health CLI. 
 metadata:
@@ -9,7 +9,7 @@ metadata:
 
 # Maccabi Health
 
-Read the user's own Maccabi Healthcare records. Unofficial. Support read-only operations.
+Read the user's own Maccabi Healthcare records. Unofficial. Two writes exist, and both require `confirm: true` after the user asked for that exact action: book one clinic slot that availability already listed, and request renewal of prescriptions already marked renewable. Cancellation, payment, and marking a record read are not available.
 
 Use the CLI when you can run shell commands and reach the internet. Each read is a short command you can script and even get the output as JSON. No need to install MCP if you can run the CLI instead.
 
@@ -32,7 +32,11 @@ Claude Code, Cowork, Cursor, Codex, ChatGPT Work, Gemini CLI, Antigravity, and G
 
 Install once: `npm install -g maccabi-health`. Then every command is `maccabi-health ...`. If `maccabi-health` is not found, run `npx -y maccabi-health` with the same arguments.
 
-To login, ask for their תעודת זהות and put those digits in the command. `000000000` is the placeholder for their ID number. 
+## Sign in
+
+The usual login is the ID number plus one SMS code. Maccabi stopped using a personal password in February 2025 for members who can receive a text, so a password does not skip the SMS for those members. If `MACCABI_ID` and `MACCABI_PASSWORD` are already in the server environment, `maccabi-health login --password` (or `maccabi_login_password`, which takes no arguments) tries the ID and password once and sends no SMS. If Maccabi does not accept it, stop and use the SMS login. Do not paste the password into the chat, and do not pass it as an argument.
+
+To login with SMS, ask for their תעודת זהות and put those digits in the command. `000000000` is the placeholder for their ID number. 
 
 ```sh
 maccabi-health login --id 000000000 --no-input
@@ -72,6 +76,21 @@ Add `--no-input` on every command except `mcp`. `--json` is only for `help` and 
 Take those ids from that result. Do not invent one, and do not mix an id from one row with an id from another. `--limit` only shortens the result you already fetched. Before the first read, `maccabi-health status --verify --no-input` checks the login. Exit 3 means sign in again. The error on stderr is JSON, with `code` and `exitCode`.
 
 You can read labs and one test's past values, prescriptions, visits, referrals, doctor correspondence, vaccinations, certificates, billing summaries, imaging-study metadata, and the original PDFs the portal serves. Keep the original Hebrew unless the user asks for a translation. Summarize only what came back.
+
+## Actions
+
+Clinic booking, MCP only:
+
+1. `maccabi_recent_providers`, then `maccabi_clinic_availability` with that row's `ref`.
+2. Show the user the day and time that came back. Do not invent a slot.
+3. `maccabi_book_clinic_appointment` with that `ref`, `day`, `time`, and `confirm: true` only after they say to book that slot. `appointment_id` in the result means it was booked.
+
+Prescription renewal, MCP only:
+
+1. `maccabi_prescriptions` with `status: renewable`.
+2. `maccabi_request_prescriptions` with those `doc_ids` and `confirm: true` only after they say to send that renewal. This asks their doctor. It does not order from a pharmacy.
+
+The CLI does not book or renew. Those two calls are MCP tools.
 
 Recent blood tests: `maccabi-health latest-labs --no-input`, then `maccabi-health help lab-comparison --json` and call it with a `test_id` from that result. `maccabi-health labs --limit 10 --no-input` is the longer list. PDF commands take `--out` and write a file. Do not fetch document URLs yourself.
 

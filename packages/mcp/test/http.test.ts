@@ -292,8 +292,8 @@ describe("browser authorization", () => {
 
     const client = await connectClient(handle, accessToken);
     const { tools } = await client.listTools();
-    // Two fewer than stdio: the browser leg replaces maccabi_login_start and maccabi_login_verify.
-    expect(tools).toHaveLength(36);
+    // Three fewer than stdio: the browser leg replaces maccabi_login_start, maccabi_login_verify and maccabi_login_password.
+    expect(tools).toHaveLength(38);
     expect(tools.map(tool => tool.name)).not.toContain("maccabi_login_start");
     expect(tools.map(tool => tool.name)).not.toContain("maccabi_login_verify");
   });

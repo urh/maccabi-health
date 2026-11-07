@@ -9,7 +9,7 @@ import {
   type PrescriptionListOptions, type LabTestSelection, type DirectoryCategory,
 } from "@maccabi/core";
 import { configDirectory, CredentialStore, FilePendingLoginStore, FileSessionStore, PendingLoginStore, removeProtected, SessionStoreError } from "./store";
-import { LoginAuthDriver, LoginDependencies, LoginError, loginStatus, logoutLocal, startLogin, verifyLogin } from "./login";
+import { LoginAuthDriver, LoginDependencies, LoginError, loginStatus, logoutLocal, passwordLogin, startLogin, verifyLogin } from "./login";
 import { PromptCancelled, PromptUnavailable, terminalPrompt } from "./prompt";
 import { runHttpLogin, runHttpLoginBackground, type HttpLoginDependencies } from "./http-login";
 
@@ -100,7 +100,7 @@ function parse(argv: string[]): Args {
     if (!arg.startsWith("--")) throw new UsageError("Unexpected argument. This command takes options only.");
     const key = arg.slice(2);
     if (!commandOptions(command).includes(key) || parsed.has(key)) throw new UsageError(`Unknown or repeated option. Run maccabi-health help ${command} for the options it takes. Credentials are never accepted as arguments.`);
-    if (["json", "verify", "no-input", "irregular-only"].includes(key) || command === "login" && ["status", "no-keep-alive", "http", "no-tunnel", "no-background"].includes(key) || command === "logout" && key === "all") parsed.set(key, true);
+    if (["json", "verify", "no-input", "irregular-only"].includes(key) || command === "login" && ["status", "password", "no-keep-alive", "http", "no-tunnel", "no-background"].includes(key) || command === "logout" && key === "all") parsed.set(key, true);
     else {
       const value = argv[++index];
       if (!value || value.startsWith("--")) throw new UsageError(`That option needs a value. Run maccabi-health help ${command}.`);
@@ -251,7 +251,19 @@ export async function runCli(argv: string[], overrides: Partial<CliDependencies>
       return 0;
     }
     if (args.command === "login") {
+      if (args.flags.has("password") && (args.flags.has("http") || args.flags.has("id") || args.flags.has("code") || args.flags.has("phone") || args.flags.has("status"))) {
+        throw new UsageError("--password reads MACCABI_ID and MACCABI_PASSWORD from the environment. Do not combine it with --id, --code, --phone, --http or --status, and do not pass the password as an argument.");
+      }
       if (args.flags.has("status")) { output(await loginStatus(login)); return 0; }
+      if (args.flags.has("password")) {
+        const id = deps.env.MACCABI_ID ?? "";
+        const secret = deps.env.MACCABI_PASSWORD ?? "";
+        if (!/^\d{1,9}$/.test(id) || !secret) {
+          throw new UsageError("Set MACCABI_ID and MACCABI_PASSWORD in the environment, then run maccabi-health login --password. Do not pass them as arguments. Nothing was sent.");
+        }
+        output({ ...await passwordLogin(login, id, secret), keepAlive: await armLoginKeepAlive(args, deps) });
+        return 0;
+      }
       if (args.flags.has("no-tunnel") && !args.flags.has("http")) throw new UsageError("--no-tunnel needs --http.");
       if (args.flags.has("no-background") && !args.flags.has("http")) throw new UsageError("--no-background needs --http.");
       if (args.flags.has("http")) {

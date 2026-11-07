@@ -42,13 +42,13 @@ describe("official SDK in-memory MCP integration", () => {
   test("initialize/listTools/readResource exposes fixed schemas and accurate scheduling annotation without accessing a session", async () => {
     const h = await setup();
     const { tools } = await h.client.listTools();
-    expect(tools.length).toBe(38);
+    expect(tools.length).toBe(41);
     for (const tool of tools) {
       expect(tool.inputSchema.additionalProperties).toBe(false);
-      // maccabi_logout deletes the saved session, and replacing it costs the member another SMS, so
-      // it is the one tool a client should prompt on. Everything else here only ever adds.
-      expect(tool.annotations?.destructiveHint).toBe(tool.name === "maccabi_logout");
-      expect(tool.annotations?.readOnlyHint).toBe(!["maccabi_clinic_availability", "maccabi_renew_session", "maccabi_login_start", "maccabi_login_verify", "maccabi_logout"].includes(tool.name));
+      // Logout deletes the saved session. Booking and a prescription renewal change care. Those three
+      // are the ones a client should prompt on.
+      expect(tool.annotations?.destructiveHint).toBe(["maccabi_logout", "maccabi_book_clinic_appointment", "maccabi_request_prescriptions"].includes(tool.name));
+      expect(tool.annotations?.readOnlyHint).toBe(!["maccabi_clinic_availability", "maccabi_renew_session", "maccabi_login_start", "maccabi_login_verify", "maccabi_login_password", "maccabi_logout", "maccabi_book_clinic_appointment", "maccabi_request_prescriptions"].includes(tool.name));
       expect(JSON.stringify(tool.inputSchema)).not.toContain("member_id");
     }
     const coverage = await h.client.readResource({ uri: COVERAGE_URI });
@@ -1142,6 +1142,13 @@ describe("sign-in tools", () => {
     expect(JSON.stringify(response)).not.toContain("/home/example");
   });
 
+  test("password login takes no arguments", async () => {
+    let called = false;
+    const h = await setup({ login: handle({ password: async () => { called = true; return { status: "signed-in", persistence: "session-file" }; } }) });
+    expect(structured(await h.client.callTool({ name: "maccabi_login_password", arguments: {} }))).toEqual({ status: "signed-in", persistence: "session-file" });
+    expect(called).toBe(true);
+  });
+
   test("status and logout read and clear local state only", async () => {
     const h = await setup({ login: handle({ status: async () => ({ status: "pending-login", smsSent: true, expiresInSeconds: 412 }) }) });
     expect(structured(await h.client.callTool({ name: "maccabi_login_status", arguments: {} }))).toEqual({ status: "pending-login", smsSent: true, expiresInSeconds: 412 });
@@ -1153,7 +1160,7 @@ describe("sign-in tools", () => {
     const h = await setup({ loginTools: "status-only", login: handle() });
     const { tools } = await h.client.listTools();
     const names = tools.map(tool => tool.name);
-    expect(tools).toHaveLength(36);
+    expect(tools).toHaveLength(38);
     expect(names).not.toContain("maccabi_login_start");
     expect(names).not.toContain("maccabi_login_verify");
     // Status and logout stay: the browser leg replaces the sign-in, not the local state a member can read or clear.
@@ -1174,6 +1181,7 @@ describe("sign-in tools", () => {
       ["maccabi_login_start", { id: "0123456789" }], ["maccabi_login_start", { id: "12a" }], ["maccabi_login_start", {}],
       ["maccabi_login_start", { id: "012345678", phone: 0 }], ["maccabi_login_start", { id: "012345678", phone: 1.5 }], ["maccabi_login_start", { id: "012345678", code: "123456" }],
       ["maccabi_login_verify", { code: "12345" }], ["maccabi_login_verify", { code: "abcdef" }], ["maccabi_login_verify", {}],
+      ["maccabi_login_password", { id: "012345678" }], ["maccabi_login_password", { password: "secret" }],
       ["maccabi_login_status", { id: "012345678" }], ["maccabi_logout", { all: true }],
     ] as const) {
       expect((await h.client.callTool({ name, arguments: args })).isError).toBe(true);
