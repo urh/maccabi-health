@@ -117,7 +117,7 @@ CLI PDFs are new files, mode 0600, no overwrite. Core PDF methods cap documents 
 
 ## Unsupported
 
-Out of scope: booking, changing, or cancelling appointments; prescription renewal; message or request submission; payment; profile updates; delegation; dependent access; mark-read. Availability stops after the documented clinic-mode conversation.
+`maccabi_book_clinic_appointment` books one clinic slot from a listed day and time, and `maccabi_request_prescriptions` submits a renewal for prescriptions already on the owner's renewable list. Both require `confirm: true`. Out of scope: changing or cancelling appointments, pharmacy ordering, payment, profile updates, delegation, dependent access, mark-read. Availability by itself still stops before a slot is chosen.
 
 Read gaps still unsupported: additional clinical-history/server pages, further inquiry or document subtypes, arbitrary custom-selected laboratory printing, populated monthly billing itemization/receipts, DICOM P10 export or reports from the imaging viewer, and separate dental, complementary-medicine, or app-only systems. Public directory treatment/multi-field filters, complete price/team/service relationships and categories beyond doctors/labs-and-therapists remain unavailable. These gaps are distinct from the excluded writes above; the existing command inventory does not establish full portal coverage.
 

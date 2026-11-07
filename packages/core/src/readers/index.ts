@@ -57,6 +57,15 @@ export interface Referral extends SourceRecord {
 export interface ProviderReference { object_type: string; object_id: string; employee_id: string }
 export interface RecentProvider extends SourceRecord, ProviderReference { pactitioner_name_title: string; practitioner_id: string; clinic_address: SourceRecord }
 export interface ClinicAvailability { months: { view_month: string; first_month: string; last_month: string }; days: { dayDate: string; times: string[] }[]; messages: string[]; mode: "clinic" }
+export interface ClinicBooking {
+  booked: boolean;
+  appointment_id: string | null;
+  day: string;
+  time: string;
+  messages: string[];
+  /** Button codes the dialogue offered and this call did not send. */
+  choices: { code: string; description: string }[];
+}
 export interface VisitSummary extends SourceRecord {
   appointment_id: string; appointment_date: string; service_provider_name: string; service_name: string; has_summery_file: boolean;
 }
@@ -1280,9 +1289,83 @@ export class MaccabiReaders {
     return this.result(row, "MainAppAPI", operation);
   }
 
-  /** Stops at the first clinic availability response. Never sends dates, times, booking or change responses. */
+  /** Stops at the first clinic availability response. Never sends a date, a time, or a booking. */
   async getClinicAvailability(reference: ProviderReference): Promise<ReadResult<ClinicAvailability>> {
-    const operation = "clinic-availability";
+    const opened = await this.openClinicDialogue(reference, "clinic-availability");
+    return this.result({ months: opened.months, days: opened.days, messages: opened.messages, mode: "clinic" }, "AppointmentOrderAPI", "clinic-availability");
+  }
+
+  /**
+   * Books one clinic slot. `day` and `time` must be a pair just returned by getClinicAvailability.
+   * `replies` are further button codes the dialogue itself offered. Nothing else is sent.
+   * confirm must be true: this call can create a real appointment.
+   */
+  async bookClinicAppointment(reference: ProviderReference, selection: { day: string; time: string; replies?: string[]; confirm: true }): Promise<ReadResult<ClinicBooking>> {
+    const operation = "clinic-booking";
+    if (selection.confirm !== true) throw new TypeError("confirm must be true");
+    const replies = selection.replies ?? [];
+    if (replies.length > 4) throw new TypeError("at most 4 dialogue replies");
+    const opened = await this.openClinicDialogue(reference, operation);
+    const day = opened.days.find((item) => item.dayDate === selection.day);
+    if (!day || !day.times.includes(selection.time)) throw new ReadOperationError("UNSUPPORTED_FLOW", operation);
+    let step = await this.clinicReply(opened, selection.time, operation);
+    const sent = new Set<string>([selection.time]);
+    for (const reply of replies) {
+      if (step.appointmentId) break;
+      if (sent.has(reply) || !step.choices.some((choice) => choice.code === reply)) throw new ReadOperationError("UNSUPPORTED_FLOW", operation);
+      sent.add(reply);
+      step = await this.clinicReply(opened, reply, operation);
+    }
+    return this.result({
+      booked: step.appointmentId !== null,
+      appointment_id: step.appointmentId,
+      day: selection.day,
+      time: selection.time,
+      messages: step.messages,
+      choices: step.appointmentId ? [] : step.choices,
+    }, "AppointmentOrderAPI", operation);
+  }
+
+  /**
+   * Asks the member's doctor to renew prescriptions that are already on the owner's renewable list.
+   * The body is the app's doctor-request object (prescription_largo_code_list of drug_name + largo_code).
+   * confirm must be true: this submits a real request.
+   */
+  async requestPrescriptionRenewal(selection: { docIds: string[]; remark?: string; confirm: true }): Promise<ReadResult<{ submitted: boolean; request_id: string | null; drugs: { drug_name: string; largo_code: string }[] }>> {
+    const operation = "prescription-renewal";
+    if (selection.confirm !== true) throw new TypeError("confirm must be true");
+    if (selection.docIds.length < 1 || selection.docIds.length > 20) throw new TypeError("choose between 1 and 20 prescriptions");
+    const remark = selection.remark ?? "";
+    if (remark.length > 500) throw new TypeError("remark is too long");
+    const listed = await this.listPrescriptions({ status: "renewable" });
+    const drugs = selection.docIds.map((docId) => {
+      const rows = listed.data.filter((row) => row.doc_id === docId);
+      if (rows.length !== 1) throw new ReadOperationError(rows.length ? "INVALID_RESPONSE" : "OWNER_MISMATCH", operation);
+      const row = rows[0]!;
+      const largo = typeof row.largo_code === "string" && row.largo_code ? row.largo_code : row.doc_id;
+      return { drug_name: row.drug_name, largo_code: largo };
+    });
+    const created = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Jerusalem", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(new Date()).replace(" ", "T");
+    const data = object(await json(this.transport, this.path("CommunicationWithDoctorAPI", "v1", "inquiries"), operation, this.post({
+      is_prescription_request: true,
+      is_approval_request: false,
+      is_general_request: false,
+      is_structured_request: true,
+      is_from_recommendation: false,
+      prescription_largo_code_list: drugs,
+      prescription_user_drugs_indication: [],
+      approval_request_details: [],
+      additional_text_for_drugs: remark,
+      member_remark: remark,
+      creation_date: created,
+      request_status: 0,
+    })), operation);
+    const requestId = data.request_id;
+    if (requestId !== undefined && requestId !== null && typeof requestId !== "string" && typeof requestId !== "number") throw new ReadOperationError("INVALID_RESPONSE", operation);
+    return this.result({ submitted: true, request_id: requestId === undefined || requestId === null ? null : String(requestId), drugs }, "CommunicationWithDoctorAPI", operation);
+  }
+
+  private async openClinicDialogue(reference: ProviderReference, operation: string): Promise<{ sessionId: string; authentication: string; months: ClinicAvailability["months"]; days: ClinicAvailability["days"]; messages: string[] }> {
     const eligibility = await this.checkAppointmentEligibility(reference);
     if (eligibility.data.is_eligible !== true) throw new ReadOperationError("NOT_ELIGIBLE", operation);
     if ((eligibility.data.future_appointments as unknown[]).length !== 0) throw new ReadOperationError("UNSUPPORTED_FLOW", operation);
@@ -1299,7 +1382,6 @@ export class MaccabiReaders {
       this.post({ move_event_id: "0", authentication, provider_id: provider.provider_id, facility_code: provider.facility_id, provider_role: provider.provider_role,
         member_phone: phone("ב"), member_other_phone: phone("נ"), member_first_name: this.profile.f_name_hebrew, member_last_name: this.profile.l_name_hebrew })), operation);
     const request = object(start.request, operation);
-    // Exact observed clinic-mode choice only. A changed or more complex dialogue is unsupported.
     if ((Object.hasOwn(start, "appointment_id") && start.appointment_id !== null) || request["@type"] !== "options" || request.appoint != null || request.end != null) throw new ReadOperationError("UNSUPPORTED_FLOW", operation);
     const options = this.rows(object(request.options, operation).opt, operation);
     const clinic = options.filter((row) => row.code === "2" && row.description === "תור במרפאה");
@@ -1320,7 +1402,27 @@ export class MaccabiReaders {
       return { dayDate, times: times as string[] };
     });
     if (!Array.isArray(data.message) || !data.message.every((value) => typeof value === "string")) throw new ReadOperationError("INVALID_RESPONSE", operation);
-    return this.result({ months, days, messages: data.message as string[], mode: "clinic" }, "AppointmentOrderAPI", operation);
+    return { sessionId, authentication, months, days, messages: data.message as string[] };
+  }
+
+  private async clinicReply(opened: { sessionId: string; authentication: string }, response: string, operation: string): Promise<{ appointmentId: string | null; messages: string[]; choices: { code: string; description: string }[] }> {
+    const data = object(await json(this.transport, this.path("AppointmentOrderAPI", "v1", "odoro/dialog"), operation,
+      this.post({ session_id: opened.sessionId, authentication: opened.authentication, response })), operation);
+    const appointmentId = data.appointment_id === null || data.appointment_id === undefined ? null : string(data.appointment_id, operation);
+    const messages = Array.isArray(data.message) && data.message.every((value) => typeof value === "string") ? data.message as string[] : [];
+    const request = data.request === undefined || data.request === null ? {} : object(data.request, operation);
+    const choices: { code: string; description: string }[] = [];
+    if (request.options) {
+      const options = object(request.options, operation);
+      if (options.opt) {
+        for (const row of this.rows(options.opt, operation)) {
+          const code = string(row.code, operation);
+          const description = string(row.description, operation);
+          if (code) choices.push({ code, description });
+        }
+      }
+    }
+    return { appointmentId: appointmentId || null, messages, choices };
   }
 
   private providerKey(reference: ProviderReference): string { return JSON.stringify([reference.object_type, reference.object_id, reference.employee_id]); }

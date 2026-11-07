@@ -26,7 +26,7 @@ export type ReaderOperations = Pick<MaccabiReaders,
   "getVisitDocumentPdf" | "getFutureAppointment" |
   "getQuarterlyBillingReportPdf" | "getInquiryDocumentPdf" | "getVisitSummaryPdf" | "listQuarterlyBillingReports" | "renewSession" | "getLabResultFilePdf" | "getPrescriptionPdf" | "getNotificationPdf" | "getSensitivityPdf" | "getAdditionalInformationPdf" | "getOwnerContactProfile" | "getNotificationPreferences" | "listAccountAccess" | "listNotifications" | "getMedicalRecommendations" | "getSelectedMedicalSummary" | "listHospitalHistory" | "getHospitalReportPdf" | "getOwnerProfile" | "listPrescriptions" | "listReferrals" | "listTests" | "getLabResult" | "listVisits" | "getVisit" |
   "getReferralPdf" | "listFutureAppointments" | "getAscribedProvider" | "listRecentProviders" | "getAppointmentProvider" |
-  "checkAppointmentEligibility" | "getClinicAvailability" | "listVaccinationGroups" | "getVaccinationDoses" | "listSensitivities" | "getVaccinationCertificatePdf" | "listInquiries" | "getInquiry" | "getEnglishMedicalSummaryPdf" | "listAdministrativeRequests" | "getMedicationReportPdf" | "getPaymentMethods" | "getOutstandingDebt" | "listCertificates" | "getCertificatePdf" | "getImagingResultPdf" | "listAdditionalInformation" |
+  "checkAppointmentEligibility" | "getClinicAvailability" | "bookClinicAppointment" | "requestPrescriptionRenewal" | "listVaccinationGroups" | "getVaccinationDoses" | "listSensitivities" | "getVaccinationCertificatePdf" | "listInquiries" | "getInquiry" | "getEnglishMedicalSummaryPdf" | "listAdministrativeRequests" | "getMedicationReportPdf" | "getPaymentMethods" | "getOutstandingDebt" | "listCertificates" | "getCertificatePdf" | "getImagingResultPdf" | "listAdditionalInformation" |
   "listImagingStudies" | "getImagingStudy" | "getImagingImage">;
 export interface ConnectedReaders { readers: ReaderOperations; exportSession(): Promise<MaccabiSession> }
 export interface MaccabiMcpOptions {
@@ -53,7 +53,7 @@ const PDF_LIMIT = 2 * 1024 * 1024;
 const PAGE_BUDGET = 96 * 1024;
 export const COVERAGE_URI = "maccabi://service/coverage";
 export const COVERAGE = {
-  scope: "Supported own-account reads, anonymous public provider-directory reads, and explicit one-shot session renewal. No booking, cancellation, prescription renewal or read-state writes. Clinic availability starts a scheduling conversation; session renewal changes expiry state.",
+  scope: "Own-account reads, anonymous public provider-directory reads, one-shot session renewal, a confirmed clinic booking, and a confirmed prescription-renewal request. Cancellation, payment, and read-state writes stay out. Clinic availability only lists slots. Booking and renewal run only when confirm is true.",
   directory: "Anonymous category-based field/city discovery, search/page selection and provider detail for doctors or labs-and-therapists. No account session. Browser search/page/detail responses observed; library live access remains unverified/challenge-blocked. Details re-run the returned selection context to bind private routing. No booking links, retries or bypass.",
   session: "maccabi_renew_session renews the active owner session once, saves updated cookies, and stops on any error or reauthentication. It changes session expiry state; no continued-authentication guarantee, automatic SMS or background renewal. It cannot reset an open browser document's idle/logout countdown; sustained session preservation remains unproven.",
   records: "Prescriptions and prescription PDFs, purchased-medication report PDF, referrals and referral PDFs, medical-certificate lists/PDFs in explicit date ranges, laboratory summaries/results and owner-listed imaging-result PDFs, visit history/details and source-backed summary PDFs, appointments, vaccination groups/certificate PDF, doctor-request lists/details, associated-visit referral PDFs and supported source-backed approval PDFs, an English medical-summary PDF, and projected sensitivity/administrative-request timelines.",
@@ -377,7 +377,7 @@ export function createMaccabiMcpServer(options: MaccabiMcpOptions): McpServer {
       flows: FLOWS,
       rowKinds: REF_KINDS,
       signIn: signInGuidance,
-      writes: "None. This server reads. maccabi_renew_session changes session expiry and maccabi_clinic_availability opens a scheduling conversation and stops; nothing books, cancels, pays, renews a prescription or marks anything read.",
+      writes: "maccabi_book_clinic_appointment books one clinic slot and maccabi_request_prescriptions submits a renewal, and only when confirm is true after the user asked for that exact action. maccabi_renew_session changes session expiry. maccabi_clinic_availability lists slots and does not book. Nothing cancels, pays, or marks a record read.",
       coverage: COVERAGE,
       problems: DEFECT_GUIDANCE,
     };
@@ -931,7 +931,36 @@ export function createMaccabiMcpServer(options: MaccabiMcpOptions): McpServer {
     });
   }
   registerProviderTool("maccabi_appointment_eligibility", "Check whether this member may book an appointment with one provider from maccabi_recent_providers, using that row's `ref`. It reports eligibility and books nothing.", (r, reference) => r.checkAppointmentEligibility(reference));
-  registerProviderTool("maccabi_clinic_availability", "Read the first clinic window one provider from maccabi_recent_providers has free, using that row's `ref`. It opens a scheduling conversation upstream and chooses clinic mode, then stops before any date or time is selected, so it is neither side-effect-free nor idempotent and it never books. Only the first observed window is covered, and an unknown dialogue branch fails rather than being guessed at.", (r, reference) => r.getClinicAvailability(reference), false, false);
+  registerProviderTool("maccabi_clinic_availability", "Read the first clinic window one provider from maccabi_recent_providers has free, using that row's `ref`. It opens a scheduling conversation upstream and chooses clinic mode, then stops before any date or time is selected. It does not book. Pass a day and a time from this result to maccabi_book_clinic_appointment only after the user asks to book that slot. An unknown dialogue branch fails rather than being guessed at.", (r, reference) => r.getClinicAvailability(reference), false, false);
+  server.registerTool("maccabi_book_clinic_appointment", {
+    description: "Book a clinic appointment. ref is a provider row from maccabi_recent_providers. day and time must be copied from maccabi_clinic_availability for that provider. confirm must be true, and only after the user explicitly asked to book that slot. Optional replies are button codes the previous booking result offered in choices. The call does not invent a reply. appointment_id set means the visit was booked. Login is still the saved SMS session; this does not skip the SMS.",
+    inputSchema: z.object({
+      ref: refArgument,
+      day: z.string().min(1).max(40),
+      time: z.string().min(1).max(20),
+      replies: z.array(z.string().min(1).max(40)).max(4).optional(),
+      confirm: z.literal(true),
+    }).strict(),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  }, async (a) => {
+    let decoded: DecodedRef;
+    try { decoded = decodeRef(a.ref); } catch (error) { return referenceError(error); }
+    if (decoded.kind !== "provider") return selectionError("maccabi_book_clinic_appointment takes a provider ref from maccabi_recent_providers.");
+    const p = decoded.payload;
+    return withOwner(async (r) => output(await r.bookClinicAppointment(
+      { object_type: String(p.object_type), object_id: String(p.object_id), employee_id: String(p.employee_id) },
+      { day: a.day, time: a.time, replies: a.replies, confirm: true },
+    )));
+  });
+  server.registerTool("maccabi_request_prescriptions", {
+    description: "Ask the member's doctor to renew prescriptions. doc_ids are doc_id values from maccabi_prescriptions with status renewable. confirm must be true, and only after the user explicitly asked to send that renewal. This submits a doctor request. It does not order from a pharmacy and it does not skip the SMS login.",
+    inputSchema: z.object({
+      doc_ids: z.array(z.string().min(1).max(128)).min(1).max(20),
+      remark: z.string().max(500).optional(),
+      confirm: z.literal(true),
+    }).strict(),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  }, (a) => withOwner(async (r) => output(await r.requestPrescriptionRenewal({ docIds: a.doc_ids, remark: a.remark, confirm: true }))));
   server.registerResource("coverage", COVERAGE_URI, { title: "Maccabi read coverage and limits", mimeType: "application/json" }, async uri => ({ contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(COVERAGE) }] }));
   return server;
 }

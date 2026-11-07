@@ -7,7 +7,7 @@
 
 Read your records from Maccabi Healthcare Services, the Israeli health fund, through a CLI or an AI assistant: laboratory history, doctor correspondence, visits, prescriptions, referrals, and supported original PDFs.
 
-Unofficial and unaffiliated with Maccabi. You need your ID number (תעודת זהות) and access to the phone that receives the login code via SMS.
+Unofficial and unaffiliated with Maccabi. You need your ID number (תעודת זהות) and access to the phone that receives the login code via SMS. This private copy also books a clinic slot and submits a prescription-renewal request, and only when `confirm` is true. Login is still the SMS, then the saved session. There is no password login.
 
 ## Getting started
 
